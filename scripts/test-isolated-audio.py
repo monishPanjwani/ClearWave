@@ -23,6 +23,7 @@ def launch(args):
 def run(args):return subprocess.run(args,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=12)
 try:
  env['XDG_CONFIG_HOME']=str(root/'config')
+ env['XDG_STATE_HOME']=str(root/'state')
  wp=root/'config/wireplumber/wireplumber.conf.d';wp.mkdir(parents=True)
  (wp/'no-hardware.conf').write_text('wireplumber.profiles = { main = { hardware.audio = disabled hardware.bluetooth = disabled hardware.video-capture = disabled monitor.alsa-midi = disabled monitor.alsa = disabled monitor.bluez = disabled monitor.bluez-midi = disabled monitor.v4l2 = disabled monitor.libcamera = disabled support.portal-permissionstore = disabled support.reserve-device = disabled } }')
  launch(['pipewire','-c',str(config)]);time.sleep(.3);launch(['wireplumber']);time.sleep(.5);launch(['pipewire-pulse']);time.sleep(.7)
@@ -72,6 +73,40 @@ try:
  try:playback.stdin.close()
  except BrokenPipeError:pass
  assert ipc({'command':'stop','input':False})['ok']
+
+ # A remapped monitor stands in for a physical mic on this hardware-free server.
+ def pactl(*args):
+  result=run(['pactl',*args])
+  assert result.returncode==0, result.stderr
+  return result.stdout.strip()
+
+ mic_module=pactl('load-module','module-remap-source','source_name=meeting_mic',
+                  'master=discard.monitor','channels=1','channel_map=mono')
+ pactl('set-default-source','meeting_mic')
+ c['input']['device']='meeting_mic'
+ c['startup']['microphone']=True
+ c['startup']['default_input']=True
+ assert ipc({'command':'configure','config':c})['ok']
+ assert ipc({'command':'startup'})['ok']
+ # Allow multiple route watchdog checks after WirePlumber sees the default change.
+ time.sleep(3)
+ status=ipc({'command':'status'})['status']
+ assert status['input']['running'], status['input']
+ assert status['input_route']==pactl('get-default-source')
+ sources=json.loads(pactl('--format=json','list','sources'))
+ mic_index=next(source['index'] for source in sources if source['name']=='meeting_mic')
+ streams=json.loads(pactl('--format=json','list','source-outputs'))
+ captures=[s for s in streams if s['properties'].get('application.name')=='Clearwave']
+ assert len(captures)==1 and int(captures[0]['source'])==int(mic_index), captures
+ pactl('unload-module',mic_module)
+ deadline=time.monotonic()+6
+ while True:
+  status=ipc({'command':'status'})['status']
+  if not status['input']['running'] and status['input']['error']:
+   break
+  assert time.monotonic()<deadline, status['input']
+  time.sleep(.1)
+ print('PASS: login keeps capture on the saved mic, and mic removal stops capture')
  assert ipc({'command':'shutdown'})['ok']
  modules=json.loads(run(['pactl','--format=json','list','modules']).stdout);assert not any('clearwave_' in json.dumps(m) for m in modules),modules
  print('PASS: generated stereo route, isolation, live gain/EQ, cleanup')

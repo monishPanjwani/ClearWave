@@ -137,6 +137,20 @@ fn independent_sessions_live_controls_default_ownership_and_rollback() {
     assert_eq!(s.output_route, output_route);
     f.request(Request::Start { input: true });
     f.request(Request::MakeDefault { input: true });
+    // A mixer may select another mic mid-session. The user's next explicit
+    // MakeDefault must reselect ClearWave and remember the new restore target.
+    assert!(Command::new(f.dir.join("bin/pactl"))
+        .args(["set-default-source", "other-mic"])
+        .env("CLEARWAVE_MOCK_DIR", &f.dir)
+        .status()
+        .unwrap()
+        .success());
+    f.request(Request::MakeDefault { input: true });
+    f.request(Request::MakeDefault { input: true });
+    assert_eq!(
+        f.state()["default_source"],
+        f.request(Request::Status).status.unwrap().input_route
+    );
     f.request(Request::MakeDefault { input: false });
     let changed = Command::new(f.dir.join("bin/pactl"))
         .args(["set-default-sink", "later-user-choice"])
@@ -149,7 +163,7 @@ fn independent_sessions_live_controls_default_ownership_and_rollback() {
     assert!(s.input.running && !s.output.running);
     assert_eq!(f.state()["default_sink"], "later-user-choice");
     f.request(Request::Stop { input: true });
-    assert_eq!(f.state()["default_source"], "mic");
+    assert_eq!(f.state()["default_source"], "other-mic");
     assert!(f.state()["modules"].as_object().unwrap().is_empty());
     // Failure after capture launch must reap capture and unload the output module.
     fs::remove_file(f.dir.join("bin/pacat")).unwrap();

@@ -59,7 +59,14 @@ volume still affect the final sound.
 
 Choose a microphone and a preset (Natural, Clear Speech, Warm Voice or Noisy Room),
 then enable Input explicitly. Choose **Clearwave Microphone** in your call app.
-RNNoise cleanup, a speech-confidence gate, five-band EQ, low cut, processed gain,
+Turn on **Reduce fan and background noise** to suppress steady noise during speech.
+For low fan rumble, the **Noisy Room** preset also applies a 120 Hz low cut.
+Meetings that use the physical microphone directly bypass these effects.
+While Input is running, **Use as system default** selects the filtered mic for
+apps following the system default. For apps with an explicit device selection,
+choose **Clearwave Microphone** in the app itself.
+ClearWave bundles [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust
+port of [RNNoise](https://github.com/xiph/rnnoise). Cleanup, a speech-confidence gate, five-band EQ, low cut, processed gain,
 compression and limiting run locally. Input/output meters use dBFS and smooth
 visual decay. The clipping count refers to original digital microphone samples;
 lower the microphone's hardware volume in your system mixer if it clips.
@@ -190,7 +197,10 @@ Microphone startup captures the saved microphone without opening a window. Save
 the intended device first: startup never substitutes a different microphone.
 Separate checkboxes allow temporarily selecting processed input/output as system
 defaults, only after each pipeline starts. Applications retaining explicit device
-choices may need manual selection. Readiness retries stop after about 40 seconds;
+choices may need manual selection. ClearWave pins its internal capture and playback
+streams to the selected devices on PipeWire when switching the system default.
+For journal-backed XDG startup, `journalctl --user -b -u app-clearwave@autostart.service`
+shows launch and audio failure messages. Readiness retries stop after about 40 seconds;
 Stop cancels pending retries. Duplicate startup invocations in the same session
 never restart deliberately stopped processing, even after Quit.
 
@@ -221,6 +231,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --no-default-features
 cargo build --locked
+dbus-run-session -- python3 scripts/test-isolated-audio.py  # requires PipeWire, pipewire-pulse and WirePlumber
 dbus-run-session -- /usr/bin/python3 scripts/test-private-tray.py
 /usr/bin/python3 scripts/test-autostart-exec.py
 cargo build --release --locked

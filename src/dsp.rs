@@ -45,6 +45,7 @@ impl Processor {
                 0.0
             }
         });
+        let target_mix = if denoise { 1.0 } else { 0.0 };
         {
             // RNNoise expects float samples on the signed 16-bit PCM scale.
             let scaled = clean.map(|x| x * 32767.0);
@@ -54,13 +55,14 @@ impl Processor {
             }
             if !self.warmed {
                 output.fill(0.0);
+                // Honor the saved setting immediately. Only live toggles crossfade.
+                self.denoise_mix = target_mix;
                 self.warmed = true;
             }
             self.speech_gate.process(output, speech_probability);
         }
         for (sample, dry) in output.iter_mut().zip(clean) {
-            let target = if denoise { 1.0 } else { 0.0 };
-            self.denoise_mix += (target - self.denoise_mix) * 0.001;
+            self.denoise_mix += (target_mix - self.denoise_mix) * 0.001;
             *sample = dry * (1.0 - self.denoise_mix) + *sample * self.denoise_mix;
         }
         let db = if boost_db.is_finite() {
@@ -203,6 +205,34 @@ mod tests {
         for (a, b) in input.iter().zip(output) {
             assert!((*a - b).abs() < 0.00001);
         }
+    }
+
+    #[test]
+    fn enabled_cleanup_suppresses_fan_noise_from_startup() {
+        let mut processor = Processor::new();
+        let mut output = [0.0; FRAME_SIZE];
+        let mut seed = 17_u32;
+        let mut dry_energy = 0.0;
+        let mut cleaned_energy = 0.0;
+        for frame in 0..100 {
+            // A steady motor tone with deterministic broadband airflow noise.
+            let input = std::array::from_fn(|i| {
+                let time = (frame * FRAME_SIZE + i) as f32 / SAMPLE_RATE as f32;
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let air = 2.0 * (seed as f32 / u32::MAX as f32) - 1.0;
+                0.04 * (std::f32::consts::TAU * 120.0 * time).sin() + 0.04 * air
+            });
+            processor.process(&input, &mut output, true, 0.0);
+            if frame == 0 {
+                assert!(output.iter().all(|x| *x == 0.0), "dry audio at startup");
+            }
+            dry_energy += input.iter().map(|x| x * x).sum::<f32>();
+            cleaned_energy += output.iter().map(|x| x * x).sum::<f32>();
+        }
+        assert!(
+            cleaned_energy < dry_energy * 0.1,
+            "expected >10 dB reduction"
+        );
     }
 
     #[test]

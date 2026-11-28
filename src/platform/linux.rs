@@ -25,6 +25,11 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
 const FRAME: usize = 480;
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn report_pipeline_error(status: &mut Telemetry, message: String) {
+    let _ = writeln!(std::io::stderr(), "{message}");
+    status.error = Some(message);
+}
+
 /// Run a bounded control command without a shell. Drain both pipes while waiting
 /// so a large device inventory cannot fill the child's output pipe and deadlock.
 fn run(program: &str, args: &[&str]) -> Result<String> {
@@ -375,6 +380,10 @@ fn audio_child_channels(
             "--process-time-msec=10",
             "--client-name=Clearwave",
             "--stream-name=Clearwave audio",
+            // These internal streams must keep their explicitly selected device
+            // even when ClearWave makes its virtual source or sink the default.
+            "--property=node.dont-reconnect=true",
+            "--property=node.dont-fallback=true",
             "--device",
             device,
         ])
@@ -513,7 +522,7 @@ impl Session {
                 if let Err(error) = result {
                     if !worker_stop.load(Ordering::Acquire) {
                         if let Ok(mut status) = worker_telemetry.lock() {
-                            status.error = Some(format!("Audio stopped: {error:#}"));
+                            report_pipeline_error(&mut status, format!("Audio stopped: {error:#}"));
                         }
                     }
                 }
@@ -594,8 +603,8 @@ impl Session {
         if resources.modules.is_empty() {
             bail!("The audio session has already stopped");
         }
-        if resources.default_source.is_none() {
-            let previous = pactl(&["get-default-source"])?;
+        let previous = pactl(&["get-default-source"])?;
+        if previous != self.virtual_source {
             pactl(&["set-default-source", &self.virtual_source])?;
             resources.default_source = Some((self.virtual_source.clone(), previous));
         }
@@ -716,7 +725,7 @@ fn watch_capture(
             // pipes cannot overwrite the more useful watchdog diagnosis.
             stop.store(true, Ordering::Release);
             if let Ok(mut status) = telemetry.lock() {
-                status.error = Some(format!("Audio stopped: {error:#}"));
+                report_pipeline_error(&mut status, format!("Audio stopped: {error:#}"));
                 status.running = false;
             }
             if let Ok(mut resources) = resources.lock() {
@@ -863,10 +872,13 @@ impl OutputSession {
                 if let Ok(mut status) = t.lock() {
                     status.running = false;
                     if !s.load(Ordering::Acquire) {
-                        status.error = Some(format!(
-                            "Output stopped: {}",
-                            result.err().map(|e| format!("{e:#}")).unwrap_or_default()
-                        ));
+                        report_pipeline_error(
+                            &mut status,
+                            format!(
+                                "Output stopped: {}",
+                                result.err().map(|e| format!("{e:#}")).unwrap_or_default()
+                            ),
+                        );
                     }
                 }
                 s.store(true, Ordering::Release);
@@ -919,7 +931,10 @@ impl OutputSession {
                             s.store(true, Ordering::Release);
                             if let Ok(mut status) = t.lock() {
                                 status.running = false;
-                                status.error = Some(format!("Output stopped: {error:#}"));
+                                report_pipeline_error(
+                                    &mut status,
+                                    format!("Output stopped: {error:#}"),
+                                );
                             }
                             if let Ok(mut r) = r.lock() {
                                 for child in &mut r.children {

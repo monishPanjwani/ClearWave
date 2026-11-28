@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 const LIMIT: u64 = 65536;
+const STARTUP_ATTEMPTS: u8 = 20;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -186,11 +187,20 @@ pub fn ensure_running() -> Result<()> {
             Ok(())
         });
     }
+    // Preserve diagnostics from a graphical login while still detaching from
+    // terminals and pipes (a CLI caller may be waiting for EOF on stderr).
+    let journal_stream = std::env::var("JOURNAL_STREAM").ok();
+    let journal_stderr = fs::metadata("/proc/self/fd/2")
+        .is_ok_and(|fd| journal_stream.as_deref() == Some(&format!("{}:{}", fd.dev(), fd.ino())));
     let mut child = command
         .arg("daemon")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(if journal_stderr {
+            std::process::Stdio::inherit()
+        } else {
+            std::process::Stdio::null()
+        })
         .spawn()?;
     // Detach a reaper rather than leaving a zombie if the child loses the singleton race.
     std::thread::spawn(move || {
@@ -390,6 +400,9 @@ impl Engine {
                 Ok(())
             })();
             if let Err(e) = readiness {
+                if self.startup_attempts == STARTUP_ATTEMPTS {
+                    eprintln!("Login startup timed out: {e:#}");
+                }
                 let levels = if input {
                     &self.input_levels
                 } else {
@@ -418,6 +431,7 @@ impl Engine {
                 Ok(())
             });
             if let Err(e) = result {
+                eprintln!("Login startup failed: {e:#}");
                 let levels = if input {
                     &self.input_levels
                 } else {
@@ -428,7 +442,7 @@ impl Engine {
                 }
             }
         }
-        if self.startup_pending.iter().any(|p| *p) && self.startup_attempts < 20 {
+        if self.startup_pending.iter().any(|p| *p) && self.startup_attempts < STARTUP_ATTEMPTS {
             self.startup_at = Some(Instant::now() + Duration::from_secs(2));
         } else {
             self.startup_at = None;

@@ -220,7 +220,7 @@ impl App {
             ui,
             "About processing",
             if input {
-                "Private microphone cleanup, shaped for your voice. Capture starts only when you enable input. Choose “Clearwave Microphone” in your call app after enabling."
+                "Enable input here or at login, then select “Clearwave Microphone” as the microphone in your call app."
             } else {
                 "Shape your music, films and everyday listening. Choose “ClearWave Output” in your app after enabling, or use the routing controls in Advanced."
             },
@@ -254,6 +254,18 @@ impl App {
             });
         }
         let before = self.config.clone();
+        if input && running {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Meeting input: Clearwave Microphone");
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Use as system default"))
+                    .clicked()
+                {
+                    self.flush();
+                    self.submit(Request::MakeDefault { input: true });
+                }
+            });
+        }
         let channel = if input {
             &mut self.config.input
         } else {
@@ -326,7 +338,17 @@ impl App {
                         " dB",
                     );
                     if input {
-                        ui.checkbox(&mut channel.processing.denoise, "Remove background noise");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(
+                                &mut channel.processing.denoise,
+                                "Reduce fan and background noise",
+                            );
+                            information(
+                                ui,
+                                "About noise suppression",
+                                "RNNoise reduces background noise locally. The Noisy Room preset also cuts low rumble.",
+                            );
+                        });
                     }
                     if channel.processing != previous {
                         channel.preset = "Custom".into();
